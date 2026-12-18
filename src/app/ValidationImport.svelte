@@ -36,10 +36,12 @@
   );
 
   async function valider() {
-    if (!f) return;
-    await restaurer(f);
+    // On garde le fichier sous la main : `f` est dérivé de l'import en attente, qui se vide juste après.
+    const fichier = f;
+    if (!fichier) return;
+    await restaurer(fichier);
     importEnAttente.annuler();
-    toast.afficher(f.rapport ? 'Import enregistré' : 'Sauvegarde restaurée');
+    toast.afficher(fichier.rapport ? 'Import enregistré' : 'Sauvegarde restaurée');
     aller('/');
   }
 </script>

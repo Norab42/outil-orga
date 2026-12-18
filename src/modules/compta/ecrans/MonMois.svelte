@@ -53,7 +53,8 @@
     if (l.poste.jour) morceaux.push(`prélevé le ${l.poste.jour}`);
     if (l.reel > 0) morceaux.push(`${formatEuros(l.reel)} déjà payé`);
     if (l.corrige) morceaux.push('ajusté ce mois');
-    const enRetard = mois === enCours && l.poste.jour != null && l.poste.jour < jourDuMois;
+    // Seulement dans le mois du calendrier : avant le premier mois suivi, ses jours ne sont pas encore passés.
+    const enRetard = mois === etat.aujourdhui.slice(0, 7) && l.poste.jour != null && l.poste.jour < jourDuMois;
     if (enRetard) return { texte: `devait passer le ${l.poste.jour}`, ton: 'attention' };
     return { texte: morceaux.join(' · ') || 'à payer' };
   }
