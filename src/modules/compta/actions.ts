@@ -4,8 +4,8 @@ import { ecrireReglage } from '../../storage/reglages';
 import { ajouterMois, aujourdhui, dateEcheance, deMois, moisDeDate, type DateISO, type MoisId } from '../../core/dates';
 import type { Cents } from '../../core/money';
 import { comptesDepart, polesDepart } from '../../core/compta/defauts';
-import { donneesVides, type Nature, type Operation, type PosteModele, type Revenu, type TypeRevenu } from '../../core/compta/types';
-import { idRevenuVirtuel, proposerReliquat, resumeMois, type RevenuCalcule } from '../../core/compta/calculs';
+import { donneesVides, type Compte, type Nature, type Operation, type PosteModele, type Revenu, type TypeRevenu, type Virement } from '../../core/compta/types';
+import { compteAServi, idRevenuVirtuel, proposerReliquat, resumeMois, type RevenuCalcule } from '../../core/compta/calculs';
 
 // ————————————————————————————— démarrage
 
@@ -19,8 +19,10 @@ export async function demarrerVide() {
 
 // ————————————————————————————— opérations
 
-export async function ajouterOperation(o: { montant: Cents; posteId: string | null; date: DateISO; note: string }): Promise<Operation> {
-  const op: Operation = { id: nouvelId(), creeLe: new Date().toISOString(), ...o };
+export async function ajouterOperation(o: {
+  montant: Cents; posteId: string | null; date: DateISO; note: string; compteId?: string | null;
+}): Promise<Operation> {
+  const op: Operation = { id: nouvelId(), creeLe: new Date().toISOString(), compteId: null, ...o };
   await sauver('operations', op);
   return op;
 }
@@ -41,7 +43,7 @@ export async function retablirOperation(op: Operation) {
 export async function payer(poste: PosteModele, moisId: MoisId, montant: Cents, date?: DateISO) {
   const auj = aujourdhui();
   const d = date ?? (moisDeDate(auj) === moisId ? auj : poste.jour ? dateEcheance(moisId, poste.jour) : `${moisId}-01`);
-  return ajouterOperation({ montant, posteId: poste.id, date: d, note: '' });
+  return ajouterOperation({ montant, posteId: poste.id, date: d, note: '', compteId: poste.compteId ?? null });
 }
 
 // ————————————————————————————— postes modèles et prévu du mois
@@ -107,7 +109,7 @@ export async function reporterAuMoisSuivant(poste: PosteModele, moisId: MoisId, 
   await sauver('exceptions', { id: avant?.id ?? nouvelId(), moisId, posteId: poste.id, montant: reel, retire: false, reporte: true });
   const report = await nouveauPoste({
     libelle: `${poste.libelle} (report ${deMois(moisId)})`,
-    nature: poste.nature, montant: prevu - reel, jour: poste.jour, detteId: poste.detteId,
+    nature: poste.nature, montant: prevu - reel, jour: poste.jour, detteId: poste.detteId, compteId: poste.compteId ?? null,
     debut: suivant, fin: suivant, ordre: poste.ordre + 0.01,
   });
   return async () => {
@@ -129,18 +131,40 @@ export async function creerHorsCadre(libelle: string, moisId: MoisId) {
 
 // ————————————————————————————— revenus
 
-/** Enregistre un revenu du mois ; un revenu généré par le modèle devient une exception de ce mois. */
-export async function sauverRevenu(r: RevenuCalcule | Revenu) {
-  const { virtuel: _v, ...reste } = r as RevenuCalcule;
-  const id = 'virtuel' in r && r.virtuel ? nouvelId() : r.id;
-  await sauver('revenus', { ...reste, id });
+/**
+ * Enregistre un revenu du mois ; un revenu généré par le modèle devient une exception de ce mois.
+ * Quand il devient « reçu », on note le moment : il s'ajoute alors au solde estimé de son compte.
+ * Rend le revenu enregistré, et `ajouteAuSolde` s'il vient d'être reçu.
+ */
+export async function sauverRevenu(r: RevenuCalcule | Revenu): Promise<{ revenu: Revenu; ajouteAuSolde: boolean }> {
+  const { virtuel, ...reste } = r as RevenuCalcule;
+  const id = virtuel ? nouvelId() : r.id;
+  const avant = virtuel ? undefined : await tableCompta('revenus').get(r.id);
+  const devientRecu = r.recu && !avant?.recu;
+  const revenu: Revenu = {
+    ...reste, id, compteId: r.compteId ?? null,
+    recuLe: !r.recu ? null : devientRecu ? new Date().toISOString() : (r.recuLe ?? null),
+  };
+  await sauver('revenus', revenu);
+  return { revenu, ajouteAuSolde: devientRecu && (revenu.montant ?? 0) > 0 };
 }
 
-export async function ajouterRevenu(moisId: MoisId, libelle: string, type: TypeRevenu, montant: Cents | null, recu: boolean) {
-  await sauver('revenus', {
-    id: nouvelId(), libelle, type, montant, recu, modeleId: null,
+export async function ajouterRevenu(
+  moisId: MoisId, libelle: string, type: TypeRevenu, montant: Cents | null, recu: boolean, compteId: string | null = null,
+) {
+  const revenu: Revenu = {
+    id: nouvelId(), libelle, type, montant, recu, modeleId: null, compteId,
+    recuLe: recu ? new Date().toISOString() : null,
     moisBudget: moisId, moisReference: type === 'salaire' ? ajouterMois(moisId, -1) : moisId,
-  });
+  };
+  await sauver('revenus', revenu);
+  return { revenu, ajouteAuSolde: recu && (montant ?? 0) > 0 };
+}
+
+/** « Déjà dans mon solde » : le revenu reste reçu, mais ne s'ajoute pas au solde estimé. Rend l'annulation. */
+export async function dejaDansSolde(r: Revenu) {
+  await sauver('revenus', { ...r, recuLe: null });
+  return () => sauver('revenus', r);
 }
 
 export async function supprimerRevenu(r: RevenuCalcule) {
@@ -157,6 +181,63 @@ export async function retablirRevenuModele(r: RevenuCalcule) {
 }
 
 export { idRevenuVirtuel };
+
+// ————————————————————————————— comptes et virements
+
+/** Nouveau solde constaté : il remplace l'estimation, daté de maintenant (les mouvements notés ensuite s'y ajoutent). */
+export async function mettreAJourSolde(c: Compte, solde: Cents | null) {
+  await sauver('comptes', { ...c, solde, dateSolde: aujourdhui(), soldeSaisiLe: new Date().toISOString() });
+}
+
+/**
+ * Change de compte courant. Les dépenses et revenus reçus sans compte précisé étaient sur l'ancien
+ * courant : on les y attache d'abord, pour que l'historique ne change pas de compte. Les postes et les
+ * revenus habituels sans compte précisé suivent le nouveau courant.
+ */
+export async function definirCourant(nouveau: Compte) {
+  const d = await chargerCompta();
+  const ancien = d.comptes.find((c) => c.courant);
+  if (ancien?.id === nouveau.id) return;
+  if (ancien) {
+    await sauverPlusieurs('operations', d.operations.filter((o) => !o.compteId).map((o) => ({ ...o, compteId: ancien.id })));
+    await sauverPlusieurs('revenus', d.revenus.filter((r) => r.recu && !r.compteId).map((r) => ({ ...r, compteId: ancien.id })));
+    await sauver('comptes', { ...ancien, courant: false });
+  }
+  await sauver('comptes', { ...nouveau, courant: true, archive: false });
+}
+
+/**
+ * Retire un compte. S'il a servi (dépenses, virements, revenus reçus), il est archivé : caché des choix,
+ * son historique reste. Sinon il est supprimé. Dans les deux cas, les postes et les revenus habituels
+ * qui le visaient repassent sur le compte courant. Le compte courant ne se retire pas.
+ */
+export async function retirerCompte(c: Compte): Promise<'supprime' | 'archive'> {
+  if (c.courant) throw new Error('Le compte courant ne se retire pas.');
+  const d = await chargerCompta();
+  await sauverPlusieurs('postes', d.postes.filter((p) => p.compteId === c.id).map((p) => ({ ...p, compteId: null })));
+  await sauverPlusieurs('revenusModeles', d.revenusModeles.filter((m) => m.compteId === c.id).map((m) => ({ ...m, compteId: null })));
+  if (compteAServi(d, c)) {
+    await sauver('comptes', { ...c, archive: true });
+    return 'archive';
+  }
+  await supprimer('comptes', c.id);
+  return 'supprime';
+}
+
+export async function reactiverCompte(c: Compte) {
+  await sauver('comptes', { ...c, archive: false });
+}
+
+export async function enregistrerVirement(v: Omit<Virement, 'id' | 'creeLe'> & { id?: string; creeLe?: string }): Promise<Virement> {
+  const complet: Virement = { ...v, id: v.id || nouvelId(), creeLe: v.creeLe || new Date().toISOString() };
+  await sauver('virements', complet);
+  return complet;
+}
+
+export async function supprimerVirement(v: Virement) {
+  await supprimer('virements', v.id);
+  return () => sauver('virements', v);
+}
 
 // ————————————————————————————— dettes
 

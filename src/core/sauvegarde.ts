@@ -3,8 +3,8 @@ import { donneesProjetsVides, type DonneesProjets } from './projets/types';
 import { formatEuros } from './money';
 
 export const FORMAT = 'outil-orga';
-/** 1 : compta seule. 2 : modules facultatifs (compta, projets). */
-export const VERSION_FORMAT = 2;
+/** 1 : compta seule. 2 : modules facultatifs (compta, projets). 3 : comptes raccordés et virements. */
+export const VERSION_FORMAT = 3;
 
 export type TypeDecision = 'fusion' | 'exception' | 'incertain' | 'vide' | 'anomalie' | 'correction' | 'info';
 
@@ -69,7 +69,7 @@ export function lireSauvegarde(texte: string): FichierSauvegarde {
   if (f.modules?.compta || f.version === 1) {
     const compta = { ...donneesVides(), ...(f.modules?.compta ?? {}) };
     verifierListes('compta', compta);
-    for (const o of compta.operations) {
+    for (const o of [...compta.operations, ...compta.virements]) {
       if (!Number.isInteger(o.montant)) throw new Error('Sauvegarde abîmée : un montant n\'est pas en centimes.');
     }
     modules.compta = compta;
@@ -93,6 +93,8 @@ function champCsv(v: string): string {
 /** Export CSV des opérations, lisible par Excel en français (séparateur « ; », virgule décimale). */
 export function operationsEnCsv(d: DonneesCompta): string {
   const postes = new Map(d.postes.map((p) => [p.id, p.libelle]));
+  const comptes = new Map(d.comptes.map((c) => [c.id, c.nom]));
+  const courant = d.comptes.find((c) => c.courant)?.nom ?? 'compte courant';
   const lignes = [...d.operations]
     .sort((a, b) => a.date.localeCompare(b.date))
     .map((o) =>
@@ -101,9 +103,10 @@ export function operationsEnCsv(d: DonneesCompta): string {
         formatEuros(o.montant).replace(/ €$/, '').replace(/ /g, '').replace('−', '-'),
         o.posteId ? (postes.get(o.posteId) ?? '(poste supprimé)') : 'non classé',
         o.note,
+        o.compteId ? (comptes.get(o.compteId) ?? '(compte supprimé)') : courant,
       ].map(champCsv).join(';'),
     );
-  return '﻿' + ['date;montant;poste;note', ...lignes].join('\r\n') + '\r\n';
+  return '﻿' + ['date;montant;poste;note;compte', ...lignes].join('\r\n') + '\r\n';
 }
 
 /** Export CSV des tâches, à côté de celui des opérations. */

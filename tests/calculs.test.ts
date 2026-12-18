@@ -267,7 +267,7 @@ describe('sauvegarde', () => {
     const relu = lireSauvegarde(JSON.stringify(construireSauvegarde(d)));
     expect(relu.modules.compta).toEqual(d);
     const csv = operationsEnCsv(d);
-    expect(csv.startsWith('﻿date;montant;poste;note\r\n')).toBe(true);
+    expect(csv.startsWith('﻿date;montant;poste;note;compte\r\n')).toBe(true);
     expect(csv).toContain('2026-11-05;1234,56;Charge A;"courses; ""bio"""');
     expect(csv).toContain('2026-11-06;2,50;non classé;');
     expect(() => lireSauvegarde('{"format":"autre"}')).toThrow(/pas une sauvegarde/);

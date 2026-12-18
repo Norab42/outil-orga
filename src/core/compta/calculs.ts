@@ -1,6 +1,6 @@
 import { repartir, somme, type Cents } from '../money';
 import {
-  ajouterMois, comparerMois, dateEcheance, ecartJours, moisDeDate, plageMois,
+  ajouterMois, aujourdhui as dateDuJour, comparerMois, dateEcheance, ecartJours, moisDeDate, plageMois,
   type DateISO, type MoisId,
 } from '../dates';
 import type {
@@ -115,6 +115,7 @@ function revenuDuModele(m: RevenuModele, moisBudget: MoisId): RevenuCalcule | nu
     id: idRevenuVirtuel(m.id, moisBudget),
     libelle: m.libelle, montant: m.montant, type: m.type,
     moisReference: ref, moisBudget, recu: false, modeleId: m.id, virtuel: true,
+    compteId: m.compteId ?? null, recuLe: null,
   };
 }
 
@@ -306,36 +307,107 @@ export function prochainesEcheances(d: DonneesCompta, aujourdhui: DateISO, horiz
   return res.sort((a, b) => a.date.localeCompare(b.date));
 }
 
-export interface SituationCourant {
+// ————————————————————————————————————————————— Comptes
+
+/** Le compte courant (celui des prélèvements), s'il y en a un. */
+export function compteCourant(d: DonneesCompta): Compte | undefined {
+  return d.comptes.find((c) => c.courant);
+}
+
+/**
+ * Compte réellement visé par un `compteId` : null, absent ou inconnu = le compte courant.
+ * Rend undefined s'il n'y a aucun compte courant.
+ */
+export function idCompte(d: DonneesCompta, compteId: string | null | undefined): string | undefined {
+  if (compteId && d.comptes.some((c) => c.id === compteId)) return compteId;
+  return compteCourant(d)?.id;
+}
+
+/** Les comptes qu'on peut choisir (les comptes archivés sont cachés), dans l'ordre de l'utilisateur. */
+export function comptesActifs(d: DonneesCompta): Compte[] {
+  return d.comptes.filter((c) => !c.archive).sort((a, b) => a.ordre - b.ordre);
+}
+
+/** Un compte a servi s'il porte des dépenses, des virements ou des revenus reçus : on l'archive au lieu de le supprimer. */
+export function compteAServi(d: DonneesCompta, c: Compte): boolean {
+  const vise = (x: string | null | undefined) => idCompte(d, x) === c.id;
+  return (
+    d.operations.some((o) => vise(o.compteId)) ||
+    d.virements.some((v) => v.deCompteId === c.id || v.versCompteId === c.id) ||
+    d.revenus.some((r) => r.recu && vise(r.compteId))
+  );
+}
+
+/**
+ * Un mouvement fait-il partie de ce qui s'est passé depuis la mise à jour du solde ?
+ * Jour après la mise à jour : oui. Même jour : oui s'il a été noté après (heure de la mise à jour connue) ;
+ * pour un solde saisi avant la v2, sans heure, la règle reste « date strictement postérieure ».
+ */
+export function apresSolde(c: Compte, date: DateISO, horodatage: string | null | undefined, aujourdhui: DateISO): boolean {
+  const depuis = c.dateSolde ?? aujourdhui;
+  if (date !== depuis) return date > depuis;
+  return !!(c.soldeSaisiLe && horodatage && horodatage > c.soldeSaisiLe);
+}
+
+export interface SituationCompte {
   compte: Compte;
-  /** Solde saisi, moins les dépenses notées depuis la date du solde. */
+  /** Solde saisi, moins les dépenses, plus les revenus reçus, plus ou moins les virements notés depuis. */
   solde: Cents;
+  /** Ce qui a bougé depuis la mise à jour du solde (dépenses en positif). */
+  depuisSolde: { depenses: Cents; revenus: Cents; virements: Cents };
   /** Découvert autorisé, en positif (0 = aucun). */
   decouvert: Cents;
   /** Ce qui peut encore sortir avant la limite du découvert ; négatif = déjà au-delà. */
   disponible: Cents;
-  /** Prélèvements du mois en cours pas encore passés. */
+  /** Prélèvements du mois en cours, sur ce compte, pas encore passés. */
   prelevementsAVenir: Cents;
   /** Solde une fois ces prélèvements passés (sans les revenus à venir). */
   soldeApres: Cents;
   disponibleApres: Cents;
 }
 
-/** Le compte courant tel qu'il est vraiment : le solde réel, le découvert autorisé et ce qui va encore sortir. */
-export function situationCourant(d: DonneesCompta, aujourdhui: DateISO): SituationCourant | null {
-  const compte = d.comptes.find((c) => c.courant);
+/** Ancien nom, gardé pour les écrans qui ne regardent que le compte courant. */
+export type SituationCourant = SituationCompte;
+
+/** Les lignes du mois prélevées sur ce compte. */
+function lignesDuCompte(d: DonneesCompta, lignes: LigneCalculee[], compteId: string): LigneCalculee[] {
+  return lignes.filter((l) => idCompte(d, l.poste.compteId) === compteId);
+}
+
+/** Un compte tel qu'il est vraiment : solde estimé, découvert autorisé et ce qui va encore sortir. */
+export function situationCompte(d: DonneesCompta, compteId: string, aujourdhui: DateISO): SituationCompte | null {
+  const compte = d.comptes.find((c) => c.id === compteId);
   if (!compte || compte.solde == null) return null;
-  // Les dépenses notées depuis la date du solde ont déjà quitté le compte.
-  const depuis = compte.dateSolde ?? aujourdhui;
-  const sorties = somme(d.operations.filter((o) => o.date > depuis).map((o) => o.montant));
-  const solde = compte.solde - sorties;
+  const surCeCompte = (x: string | null | undefined) => idCompte(d, x) === compte.id;
+  const depenses = somme(
+    d.operations.filter((o) => surCeCompte(o.compteId) && apresSolde(compte, o.date, o.creeLe, aujourdhui)).map((o) => o.montant),
+  );
+  const revenus = somme(
+    d.revenus
+      .filter((r) => r.recu && r.recuLe && surCeCompte(r.compteId))
+      .filter((r) => apresSolde(compte, dateDuJour(new Date(r.recuLe as string)), r.recuLe, aujourdhui))
+      .map((r) => r.montant),
+  );
+  let virements = 0;
+  for (const v of d.virements) {
+    if (!apresSolde(compte, v.date, v.creeLe, aujourdhui)) continue;
+    if (v.versCompteId === compte.id) virements += v.montant;
+    if (v.deCompteId === compte.id) virements -= v.montant;
+  }
+  const solde = compte.solde - depenses + revenus + virements;
   const decouvert = compte.decouvertAutorise ?? 0;
-  const prelevementsAVenir = prelevementsRestants(lignesDuMois(d, moisCourant(d, aujourdhui)));
+  const prelevementsAVenir = prelevementsRestants(lignesDuCompte(d, lignesDuMois(d, moisCourant(d, aujourdhui)), compte.id));
   const soldeApres = solde - prelevementsAVenir;
   return {
-    compte, solde, decouvert, disponible: solde + decouvert,
+    compte, solde, depuisSolde: { depenses, revenus, virements }, decouvert, disponible: solde + decouvert,
     prelevementsAVenir, soldeApres, disponibleApres: soldeApres + decouvert,
   };
+}
+
+/** Le compte courant tel qu'il est vraiment. */
+export function situationCourant(d: DonneesCompta, aujourdhui: DateISO): SituationCompte | null {
+  const c = compteCourant(d);
+  return c ? situationCompte(d, c.id, aujourdhui) : null;
 }
 
 export interface ProjectionMois {
@@ -347,32 +419,50 @@ export interface ProjectionMois {
 }
 
 /**
- * Solde prévisionnel du compte courant mois par mois, en partant du solde réel saisi. Le mois en cours
- * ne compte que ce qui reste à venir (revenus pas encore reçus, prélèvements pas passés, budgets pas
- * dépensés) ; les mois suivants comptent tout le prévu.
+ * Solde prévisionnel d'un compte mois par mois, en partant de son solde estimé. Le mois en cours ne compte
+ * que ce qui reste à venir (revenus pas encore reçus, prélèvements pas passés, budgets pas dépensés) ;
+ * les mois suivants comptent tout le prévu. Seuls les postes et revenus rattachés à ce compte comptent ;
+ * les virements futurs ne sont pas devinés.
  */
-export function projectionCourant(d: DonneesCompta, jusqua: MoisId, aujourdhui: DateISO): ProjectionMois[] | null {
-  const s = situationCourant(d, aujourdhui);
+export function projectionCompte(
+  d: DonneesCompta, compteId: string, jusqua: MoisId, aujourdhui: DateISO,
+): ProjectionMois[] | null {
+  const s = situationCompte(d, compteId, aujourdhui);
   if (!s) return null;
+  const surCeCompte = (x: string | null | undefined) => idCompte(d, x) === compteId;
   const mois = moisCourant(d, aujourdhui);
-  const enCours = resumeMois(d, mois, aujourdhui);
-  const enveloppesRestantes = somme(
-    enCours.lignes
-      .filter((l) => (l.poste.nature === 'enveloppe' || l.poste.nature === 'horsCadre') && !l.horsPrevu && l.restant != null)
-      .map((l) => Math.max(l.restant as number, 0)),
-  );
   let solde = s.solde;
   return plageMois(mois, jusqua).map((id, i) => {
-    const r = i === 0 ? null : resumeMois(d, id, aujourdhui);
-    const revenus = r ? r.revenusPrevus : enCours.revenusPrevus - enCours.revenusRecus;
-    const depenses = r ? r.depensesPrevues : s.prelevementsAVenir + enveloppesRestantes;
-    const p = { moisId: id, debut: solde, revenus, depenses, fin: solde + revenus - depenses };
+    const lignes = lignesDuCompte(d, lignesDuMois(d, id), compteId);
+    const revenus = revenusDuMois(d, id).filter((r) => surCeCompte(r.compteId));
+    let entrees: Cents;
+    let sorties: Cents;
+    if (i === 0) {
+      entrees = somme(revenus.filter((r) => !r.recu).map((r) => r.montant));
+      const enveloppesRestantes = somme(
+        lignes
+          .filter((l) => (l.poste.nature === 'enveloppe' || l.poste.nature === 'horsCadre') && !l.horsPrevu && l.restant != null)
+          .map((l) => Math.max(l.restant as number, 0)),
+      );
+      sorties = s.prelevementsAVenir + enveloppesRestantes;
+    } else {
+      entrees = somme(revenus.map((r) => r.montant));
+      sorties = somme(lignes.map((l) => l.prevu));
+    }
+    const p = { moisId: id, debut: solde, revenus: entrees, depenses: sorties, fin: solde + entrees - sorties };
     solde = p.fin;
     return p;
   });
 }
 
+/** Projection du compte courant. */
+export function projectionCourant(d: DonneesCompta, jusqua: MoisId, aujourdhui: DateISO): ProjectionMois[] | null {
+  const c = compteCourant(d);
+  return c ? projectionCompte(d, c.id, jusqua, aujourdhui) : null;
+}
+
 export interface AlerteSolde {
+  compte: Compte;
   /** Première échéance que le solde ne couvre plus. */
   echeance: Echeance;
   besoin: Cents;
@@ -381,16 +471,31 @@ export interface AlerteSolde {
   disponible: Cents;
 }
 
-/** Alerte quand une échéance approche (sous `jours` jours) et que le compte courant, découvert compris, ne suffit pas. */
-export function alerteSolde(d: DonneesCompta, aujourdhui: DateISO, jours = 7): AlerteSolde | null {
-  const s = situationCourant(d, aujourdhui);
-  if (!s) return null;
-  let besoin = 0;
-  for (const e of prochainesEcheances(d, aujourdhui, jours)) {
-    besoin += e.montant ?? 0;
-    if (besoin > s.disponible) return { echeance: e, besoin, solde: s.solde, disponible: s.disponible };
+/**
+ * Pour chaque compte qui a des échéances : alerte quand l'une d'elles approche (sous `jours` jours)
+ * et que ce compte, découvert compris, ne suffit pas. Le compte courant d'abord.
+ */
+export function alertesSolde(d: DonneesCompta, aujourdhui: DateISO, jours = 7): AlerteSolde[] {
+  const echeances = prochainesEcheances(d, aujourdhui, jours);
+  const res: AlerteSolde[] = [];
+  for (const c of [...d.comptes].sort((a, b) => Number(b.courant) - Number(a.courant) || a.ordre - b.ordre)) {
+    const s = situationCompte(d, c.id, aujourdhui);
+    if (!s) continue;
+    let besoin = 0;
+    for (const e of echeances.filter((x) => idCompte(d, x.poste.compteId) === c.id)) {
+      besoin += e.montant ?? 0;
+      if (besoin > s.disponible) {
+        res.push({ compte: c, echeance: e, besoin, solde: s.solde, disponible: s.disponible });
+        break;
+      }
+    }
   }
-  return null;
+  return res;
+}
+
+/** L'alerte du compte courant seul. */
+export function alerteSolde(d: DonneesCompta, aujourdhui: DateISO, jours = 7): AlerteSolde | null {
+  return alertesSolde(d, aujourdhui, jours).find((a) => a.compte.courant) ?? null;
 }
 
 // ————————————————————————————————————————————— Reliquat des enveloppes

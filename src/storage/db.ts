@@ -20,6 +20,7 @@ export const SCHEMAS_MODULES = {
     comptes: 'id',
     poles: 'id',
     clotures: 'moisId',
+    virements: 'id, date',
   },
   projets: {
     projets: 'id, parentId',
@@ -34,7 +35,26 @@ export const SCHEMAS_MODULES = {
 const VERSIONS: NomModule[][] = [
   ['app', 'compta'],
   ['app', 'compta', 'projets'],
+  ['app', 'compta', 'projets'],
 ];
+
+/**
+ * Tables ajoutées à un module déjà publié, avec la version qui les a créées : les versions
+ * précédentes doivent rester déclarées exactement comme elles l'étaient.
+ * Pour une nouvelle table : l'ajouter à SCHEMAS_MODULES, ici, et une entrée à la fin de VERSIONS.
+ */
+const TABLES_DEPUIS: Record<string, number> = {
+  compta_virements: 3,
+};
+
+export const VERSION_BASE = VERSIONS.length;
+
+/** Schéma exact d'une version de la base (1 = la première publiée). */
+export function schemaDeVersion(n: number): Record<string, string> {
+  const s = schemaDe(VERSIONS[n - 1]);
+  for (const [t, depuis] of Object.entries(TABLES_DEPUIS)) if (depuis > n) delete s[t];
+  return s;
+}
 
 export type NomModule = keyof typeof SCHEMAS_MODULES;
 
@@ -58,7 +78,7 @@ export const NOM_BASE = 'outil-orga';
  */
 export function ouvrirBase(nom = NOM_BASE): Dexie {
   const base = new Dexie(nom);
-  VERSIONS.forEach((modules, i) => base.version(i + 1).stores(schemaDe(modules)));
+  VERSIONS.forEach((_, i) => base.version(i + 1).stores(schemaDeVersion(i + 1)));
   return base;
 }
 
