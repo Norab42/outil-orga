@@ -25,7 +25,19 @@ un bandeau en haut passe de l'un à l'autre, et chaque pôle a sa propre barre d
 - **Mon mois** : prévu, réel et écart de chaque ligne. Le prévu d'un mois se corrige ici sans toucher au modèle. Revenus en haut, clôture du mois et reliquat en bas.
 - **Mon prévisionnel** : les postes qui reviennent chaque mois (source unique), les revenus habituels et les pôles du reliquat.
 - **Mes dettes** : une carte par créancier, le total, la date de fin estimée et la simulation « si je paie X € de plus ».
-- **Mes comptes** et **Vue année** : soldes saisis à la main, puis le reste de chaque mois et le cumul.
+- **Mes comptes** : une carte par compte avec son solde estimé, ce qui doit encore en sortir ce mois-ci et sa fin de mois prévue. Bouton **Virement** pour passer de l'argent d'un compte à l'autre (sans toucher au reste du mois).
+- **Vue année** : le reste de chaque mois et le cumul.
+
+### Les comptes
+
+- Chaque dépense, poste et revenu est rattaché à un compte. Sans choix, c'est le **compte courant** : la saisie reste en 3 gestes.
+- Le compte est **prérempli par le poste** (Mon prévisionnel → « Compte prélevé » ou « Payé en général avec »). À la saisie, « Payé avec : … · changer » permet d'en prendre un autre.
+- **Solde estimé** = dernier solde saisi − dépenses + revenus reçus ± virements **notés depuis**. Une dépense du jour même compte si elle a été notée après la mise à jour du solde.
+- **Mettre à jour le solde** : touche un compte, tape le solde vu dans ton appli bancaire. Le champ est prérempli avec l'estimation.
+- **Revenu marqué « reçu »** : il s'ajoute au solde du compte où il arrive. Si ce solde le contenait déjà (tu l'as mis à jour avant de cocher « reçu »), touche **Déjà dans mon solde** dans le message qui s'affiche.
+- **Retirer un compte** : s'il a déjà servi, il est archivé (caché des choix, historique gardé, réactivable en bas de Mes comptes). Ses postes repassent sur le compte courant.
+- **Changer de compte courant** : l'historique reste sur l'ancien ; les prélèvements à venir passent sur le nouveau.
+- Les rappels de solde valent pour **chaque compte** et le nomment.
 
 **Confidentialité** : tout reste sur le téléphone. Il n'y a ni compte, ni serveur, ni statistiques, et rien n'est envoyé en ligne. Le site hébergé ne contient que le code de l'appli, jamais tes chiffres.
 
@@ -60,6 +72,8 @@ Chaque `git push` suivant republie l'appli automatiquement. Les tests tournent a
 3. La base du téléphone est migrée automatiquement : les nouvelles tables sont ajoutées, celles de la compta ne sont pas touchées.
 
 Une sauvegarde ne remplace que les pôles qu'elle contient : restaurer une ancienne sauvegarde de la compta ne touche pas à tes projets.
+
+Une sauvegarde faite par une version plus récente de l'appli est refusée par une version plus ancienne, plutôt que de perdre des données : mets d'abord l'appli à jour. Les anciennes sauvegardes, elles, se restaurent toujours.
 
 ## 2. Installer l'appli sur le téléphone Android
 

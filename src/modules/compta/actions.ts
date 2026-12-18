@@ -211,17 +211,24 @@ export async function definirCourant(nouveau: Compte) {
  * son historique reste. Sinon il est supprimé. Dans les deux cas, les postes et les revenus habituels
  * qui le visaient repassent sur le compte courant. Le compte courant ne se retire pas.
  */
-export async function retirerCompte(c: Compte): Promise<'supprime' | 'archive'> {
+export async function retirerCompte(c: Compte): Promise<{ resultat: 'supprime' | 'archive'; annuler: () => Promise<void> }> {
   if (c.courant) throw new Error('Le compte courant ne se retire pas.');
   const d = await chargerCompta();
-  await sauverPlusieurs('postes', d.postes.filter((p) => p.compteId === c.id).map((p) => ({ ...p, compteId: null })));
-  await sauverPlusieurs('revenusModeles', d.revenusModeles.filter((m) => m.compteId === c.id).map((m) => ({ ...m, compteId: null })));
+  const postes = d.postes.filter((p) => p.compteId === c.id);
+  const modeles = d.revenusModeles.filter((m) => m.compteId === c.id);
+  await sauverPlusieurs('postes', postes.map((p) => ({ ...p, compteId: null })));
+  await sauverPlusieurs('revenusModeles', modeles.map((m) => ({ ...m, compteId: null })));
+  const annuler = async () => {
+    await sauver('comptes', c);
+    await sauverPlusieurs('postes', postes);
+    await sauverPlusieurs('revenusModeles', modeles);
+  };
   if (compteAServi(d, c)) {
     await sauver('comptes', { ...c, archive: true });
-    return 'archive';
+    return { resultat: 'archive', annuler };
   }
   await supprimer('comptes', c.id);
-  return 'supprime';
+  return { resultat: 'supprime', annuler };
 }
 
 export async function reactiverCompte(c: Compte) {

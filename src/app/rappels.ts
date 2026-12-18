@@ -1,11 +1,11 @@
 /**
  * Rappels : seulement ceux-ci, comme demandé.
- *  - le compte courant est au-delà du découvert autorisé ;
- *  - une échéance approche et le solde du compte courant (découvert compris) ne suffit pas ;
+ *  - un compte est au-delà de son découvert autorisé ;
+ *  - une échéance approche et le compte qui la paie (découvert compris) ne suffit pas ;
  *  - la dernière sauvegarde date de plus d'un mois.
  * Aucun rappel de saisie.
  */
-import { alerteSolde, prochainesEcheances, situationCourant } from '../core/compta/calculs';
+import { alertesSolde, idCompte, prochainesEcheances, situationCompte, type SituationCompte } from '../core/compta/calculs';
 import { dateLisible, ecartJours, type DateISO } from '../core/dates';
 import { formatEuros } from '../core/money';
 import type { DonneesCompta } from '../core/compta/types';
@@ -45,27 +45,47 @@ function ajouterJours(d: DateISO, n: number): DateISO {
   return t.toISOString().slice(0, 10);
 }
 
+/** Nom du compte dans un message : « le compte courant », ou son nom. */
+function nomDans(s: { compte: { courant: boolean; nom: string } }): string {
+  return s.compte.courant ? 'le compte courant' : `le compte « ${s.compte.nom} »`;
+}
+
+/** Suffixe des clés de rappel : vide pour le compte courant, pour garder les clés d'avant les comptes raccordés. */
+function cleCompte(c: { courant: boolean; id: string }): string {
+  return c.courant ? '' : `${c.id}-`;
+}
+
+function situations(d: DonneesCompta, auj: DateISO): SituationCompte[] {
+  return d.comptes
+    .filter((c) => !c.archive)
+    .sort((a, b) => Number(b.courant) - Number(a.courant) || a.ordre - b.ordre)
+    .map((c) => situationCompte(d, c.id, auj))
+    .filter((s): s is SituationCompte => s != null);
+}
+
+const horsDecouvert = (s: SituationCompte) => s.decouvert > 0 && s.disponible < 0;
+
 /** Rappels à afficher maintenant. */
 export function rappelsActifs(d: DonneesCompta, r: Reglages, auj: DateISO): Rappel[] {
   const res: Rappel[] = [];
-  const s = situationCourant(d, auj);
-  if (s && s.decouvert > 0 && s.disponible < 0) {
+  const sit = situations(d, auj);
+  for (const s of sit.filter(horsDecouvert)) {
     res.push({
-      cle: `hors-decouvert-${auj.slice(0, 7)}`,
+      cle: `hors-decouvert-${cleCompte(s.compte)}${auj.slice(0, 7)}`,
       titre: 'Au-delà du découvert autorisé',
-      texte: `Le compte courant est à ${formatEuros(s.solde)}, soit ${formatEuros(-s.disponible)} de plus que le découvert autorisé (−${formatEuros(s.decouvert)}). Agios et frais plus élevés à prévoir.`,
+      texte: `${s.compte.courant ? 'Le compte courant' : `Le compte « ${s.compte.nom} »`} est à ${formatEuros(s.solde)}, soit ${formatEuros(-s.disponible)} de plus que le découvert autorisé (−${formatEuros(s.decouvert)}). Agios et frais plus élevés à prévoir.`,
       ton: 'danger',
       chemin: '/comptes',
       aPartirDu: auj,
     });
   }
-  const a = alerteSolde(d, auj, JOURS_AVANT_ECHEANCE);
-  // Déjà au-delà du découvert : le rappel ci-dessus suffit, toutes les échéances sont concernées.
-  if (a && !(s && s.decouvert > 0 && s.disponible < 0)) {
+  for (const a of alertesSolde(d, auj, JOURS_AVANT_ECHEANCE)) {
+    // Déjà au-delà du découvert : le rappel ci-dessus suffit, toutes les échéances du compte sont concernées.
+    if (sit.some((s) => s.compte.id === a.compte.id && horsDecouvert(s))) continue;
     res.push({
       cle: `solde-${a.echeance.poste.id}-${a.echeance.date}`,
       titre: 'Solde insuffisant pour la prochaine échéance',
-      texte: `${a.echeance.poste.libelle} (${dateLisible(a.echeance.date)}) : il faudra ${formatEuros(a.besoin)}, le compte courant a ${formatEuros(a.solde)}${a.disponible !== a.solde ? ` (${formatEuros(a.disponible)} découvert compris)` : ''}.`,
+      texte: `${a.echeance.poste.libelle} (${dateLisible(a.echeance.date)}) : il faudra ${formatEuros(a.besoin)}, ${nomDans(a)} a ${formatEuros(a.solde)}${a.disponible !== a.solde ? ` (${formatEuros(a.disponible)} découvert compris)` : ''}.`,
       ton: 'danger',
       chemin: '/comptes',
       aPartirDu: auj,
@@ -78,20 +98,20 @@ export function rappelsActifs(d: DonneesCompta, r: Reglages, auj: DateISO): Rapp
 
 /**
  * Rappels futurs, enregistrés pour que le service worker puisse notifier même appli fermée
- * (quand Chrome l'autorise). Calculés avec le solde connu aujourd'hui.
+ * (quand Chrome l'autorise). Calculés avec les soldes connus aujourd'hui.
  */
 export function rappelsPlanifies(d: DonneesCompta, r: Reglages, auj: DateISO): Rappel[] {
   const res = [...rappelsActifs(d, r, auj)];
-  const courant = situationCourant(d, auj);
-  if (courant) {
+  const echeances = prochainesEcheances(d, auj, 31);
+  for (const s of situations(d, auj)) {
     let besoin = 0;
-    for (const e of prochainesEcheances(d, auj, 31)) {
+    for (const e of echeances.filter((x) => idCompte(d, x.poste.compteId) === s.compte.id)) {
       besoin += e.montant ?? 0;
-      if (besoin > courant.disponible && ecartJours(auj, e.date) > JOURS_AVANT_ECHEANCE) {
+      if (besoin > s.disponible && ecartJours(auj, e.date) > JOURS_AVANT_ECHEANCE) {
         res.push({
           cle: `solde-${e.poste.id}-${e.date}`,
           titre: 'Échéance bientôt, solde à vérifier',
-          texte: `${e.poste.libelle} le ${dateLisible(e.date)} : vérifie que le compte courant couvre ${formatEuros(besoin)}.`,
+          texte: `${e.poste.libelle} le ${dateLisible(e.date)} : vérifie que ${nomDans(s)} couvre ${formatEuros(besoin)}.`,
           ton: 'danger',
           chemin: '/comptes',
           aPartirDu: ajouterJours(e.date, -JOURS_AVANT_ECHEANCE),

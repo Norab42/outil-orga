@@ -74,7 +74,7 @@
 <h2 class="section-titre">Rappels</h2>
 <Carte>
   <p class="petit">
-    Deux rappels seulement : quand une échéance approche et que le compte courant ne suffit pas, et quand la dernière sauvegarde a plus d'un mois.
+    Deux rappels seulement : quand une échéance approche et que le compte qui la paie ne suffit pas, et quand la dernière sauvegarde a plus d'un mois.
   </p>
   {#if permission === 'granted'}
     <Badge ton="ok" icone="ok">Notifications activées</Badge>

@@ -15,10 +15,10 @@
   import { formatEuros, type Cents } from '../../../core/money';
   import { ajouterMois, dateLisible, deMois, nomMois, type MoisId } from '../../../core/dates';
   import {
-    moisCourant, operationsDuMois, premierMois, projectionCourant, proposerReliquat, resumeMois, situationCourant, type LigneCalculee, type RevenuCalcule,
+    comptesActifs, moisCourant, operationsDuMois, premierMois, projectionCourant, proposerReliquat, resumeMois, situationCourant, type LigneCalculee, type RevenuCalcule,
   } from '../../../core/compta/calculs';
   import {
-    LIBELLE_NATURE, LIBELLE_TYPE_REVENU, type Nature, type TypeRevenu,
+    LIBELLE_NATURE, LIBELLE_TYPE_REVENU, type Nature, type Revenu, type TypeRevenu,
   } from '../../../core/compta/types';
 
   let d = $derived(etat.compta!);
@@ -125,7 +125,10 @@
   let rType = $state<TypeRevenu>('vente');
   let rMontant = $state<Cents | null>(null);
   let rRecu = $state(false);
+  let rCompte = $state<string | null>(null);
+  let comptesChoix = $derived(comptesActifs(d));
   function ouvrirRevenu(r: RevenuCalcule | null) {
+    rCompte = r?.compteId && comptesChoix.some((c) => c.id === r.compteId && !c.courant) ? r.compteId : null;
     revenu = r;
     rLibelle = r?.libelle ?? '';
     rType = r?.type ?? 'vente';
@@ -136,12 +139,25 @@
   async function enregistrerRevenu(e: SubmitEvent) {
     e.preventDefault();
     const libelle = rLibelle.trim() || LIBELLE_TYPE_REVENU[rType];
-    if (revenu) await act.sauverRevenu({ ...revenu, libelle, type: rType, montant: rMontant, recu: rRecu });
-    else await act.ajouterRevenu(mois, libelle, rType, rMontant, rRecu);
+    const res = revenu
+      ? await act.sauverRevenu({ ...revenu, libelle, type: rType, montant: rMontant, recu: rRecu, compteId: rCompte })
+      : await act.ajouterRevenu(mois, libelle, rType, rMontant, rRecu, rCompte);
     revenuOuvert = false;
+    if (res.ajouteAuSolde) annoncerAjout(res.revenu);
   }
   async function basculerRecu(r: RevenuCalcule) {
-    await act.sauverRevenu({ ...r, recu: !r.recu });
+    const res = await act.sauverRevenu({ ...r, recu: !r.recu });
+    if (res.ajouteAuSolde) annoncerAjout(res.revenu);
+  }
+  /** Un revenu qui vient d'être reçu s'ajoute au solde estimé de son compte ; on le dit, avec de quoi l'éviter. */
+  function annoncerAjout(r: Revenu) {
+    const c = (r.compteId && d.comptes.find((x) => x.id === r.compteId)) || d.comptes.find((x) => x.courant);
+    if (!c || c.solde == null) return;
+    toast.afficher(
+      `+${formatEuros(r.montant ?? 0)} ajoutés au solde de ${c.nom}`,
+      { libelle: 'Déjà dans mon solde', faire: () => act.dejaDansSolde(r) },
+      8000,
+    );
   }
 
   // ——— ligne ponctuelle
@@ -454,6 +470,14 @@
       <input bind:value={rLibelle} placeholder={LIBELLE_TYPE_REVENU[rType]} />
     </label>
     <ChampMontant bind:valeur={rMontant} libelle="Montant" />
+    {#if comptesChoix.length > 1}
+      <label class="champ">
+        <span>Arrive sur</span>
+        <select bind:value={rCompte}>
+          {#each comptesChoix as c (c.id)}<option value={c.courant ? null : c.id}>{c.nom}</option>{/each}
+        </select>
+      </label>
+    {/if}
     <label class="case"><input type="checkbox" bind:checked={rRecu} /> Déjà reçu</label>
     <Bouton type="submit" pleine grand>Enregistrer</Bouton>
     {#if revenu && !revenu.virtuel && revenu.modeleId}

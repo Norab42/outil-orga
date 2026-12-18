@@ -11,13 +11,20 @@
   import * as act from '../actions';
   import { somme } from '../../../core/money';
   import { nomMois, nomMoisCourt } from '../../../core/dates';
-  import { moisCourant as moisEnCours, posteActif } from '../../../core/compta/calculs';
+  import { comptesActifs, moisCourant as moisEnCours, posteActif } from '../../../core/compta/calculs';
   import {
     LIBELLE_NATURE, LIBELLE_TYPE_REVENU, type Nature, type Pole, type PosteModele, type RevenuModele,
   } from '../../../core/compta/types';
 
   let d = $derived(etat.compta!);
   let moisCourant = $derived(moisEnCours(d, etat.aujourdhui));
+  /** Comptes à choisir pour un poste ou un revenu (le compte courant vaut « aucun compte précisé »). */
+  let comptesChoix = $derived(comptesActifs(d));
+  /** Valeur du sélecteur : null pour le compte courant ou un compte disparu, sinon l'id du compte. */
+  function compteChoisi(id: string | null | undefined): string | null {
+    return id && comptesChoix.some((c) => c.id === id && !c.courant) ? id : null;
+  }
+  let nomCompte = $derived(new Map(d.comptes.filter((c) => !c.courant).map((c) => [c.id, c.nom])));
   const NATURES: Nature[] = ['charge', 'credit', 'enveloppe', 'horsCadre'];
   let groupes = $derived(
     NATURES.map((n) => ({
@@ -42,10 +49,10 @@
   function ouvrirPoste(p: PosteModele | null, nature: Nature = 'charge') {
     nouveau = !p;
     edite = p
-      ? { ...p }
+      ? { ...p, compteId: compteChoisi(p.compteId) }
       : {
           id: '', libelle: '', nature, montant: null, jour: null, debut: moisCourant, fin: null,
-          detteId: null, exclusReliquat: false, ordre: 0,
+          detteId: null, exclusReliquat: false, ordre: 0, compteId: null,
         };
     ouvert = true;
   }
@@ -75,8 +82,8 @@
   let revenuOuvert = $state(false);
   function ouvrirRevenu(r: RevenuModele | null) {
     revenu = r
-      ? { ...r }
-      : { id: '', libelle: 'Salaire', type: 'salaire', montant: null, debut: moisCourant, fin: null, decalage: 1 };
+      ? { ...r, compteId: compteChoisi(r.compteId) }
+      : { id: '', libelle: 'Salaire', type: 'salaire', montant: null, debut: moisCourant, fin: null, decalage: 1, compteId: null };
     revenuOuvert = true;
   }
   async function enregistrerRevenu(e: SubmitEvent) {
@@ -136,6 +143,7 @@
         <span class="nom espace">
           <span class="ligne-nom">
             {p.libelle}
+            {#if p.compteId && nomCompte.get(p.compteId)}<Badge>{nomCompte.get(p.compteId)}</Badge>{/if}
             {#if p.detteId}<Badge ton="primaire">{d.dettes.find((x) => x.id === p.detteId)?.creancier}</Badge>{/if}
             {#if p.exclusReliquat && p.nature === 'enveloppe'}<Badge>exclu du reliquat</Badge>{/if}
             {#if p.fin && p.fin < moisCourant}<Badge>terminé</Badge>{/if}
@@ -215,6 +223,14 @@
           </select>
         </label>
       {/if}
+      {#if comptesChoix.length > 1}
+        <label class="champ">
+          <span>{edite.nature === 'enveloppe' || edite.nature === 'horsCadre' ? 'Payé en général avec' : 'Compte prélevé'}</span>
+          <select bind:value={edite.compteId}>
+            {#each comptesChoix as c (c.id)}<option value={c.courant ? null : c.id}>{c.nom}</option>{/each}
+          </select>
+        </label>
+      {/if}
       <div class="deux">
         <label class="champ"><span>Mois de début</span><input type="month" bind:value={edite.debut} required /></label>
         <label class="champ"><span>Mois de fin (facultatif)</span><input type="month" bind:value={edite.fin} /></label>
@@ -241,6 +257,14 @@
         </select>
       </label>
       <ChampMontant bind:valeur={revenu.montant} libelle="Montant habituel" />
+      {#if comptesChoix.length > 1}
+        <label class="champ">
+          <span>Arrive sur</span>
+          <select bind:value={revenu.compteId}>
+            {#each comptesChoix as c (c.id)}<option value={c.courant ? null : c.id}>{c.nom}</option>{/each}
+          </select>
+        </label>
+      {/if}
       <label class="case">
         <input
           type="checkbox"

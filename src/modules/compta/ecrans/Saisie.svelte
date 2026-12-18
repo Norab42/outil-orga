@@ -8,7 +8,7 @@
   import { saisie } from '../saisie.svelte';
   import { formatEuros, lireMontant, versSaisie } from '../../../core/money';
   import { dateLisible, moisDeDate } from '../../../core/dates';
-  import { lignesDuMois, moisCourant } from '../../../core/compta/calculs';
+  import { comptesActifs, lignesDuMois, moisCourant } from '../../../core/compta/calculs';
   import type { Nature } from '../../../core/compta/types';
   import {
     ajouterOperation, creerHorsCadre, modifierOperation, retablirOperation, supprimerOperation,
@@ -26,6 +26,9 @@
   let note = $state('');
   let changerDate = $state(false);
   let nouveauHC = $state<string | null>(null);
+  /** Compte qui paie ; null = le compte courant. Prérempli par le poste. */
+  let compteId = $state<string | null>(null);
+  let changerCompte = $state(false);
   /** On choisit d'abord le poste (écran entier), puis on tape le montant. */
   let etape = $state<'poste' | 'montant'>('poste');
   let champ: HTMLInputElement | undefined = $state();
@@ -44,6 +47,20 @@
   );
   let principaux = $derived(lignes.filter((l) => l.poste.nature === 'enveloppe' || l.poste.nature === 'horsCadre'));
   let autres = $derived(lignes.filter((l) => l.poste.nature === 'charge' || l.poste.nature === 'credit'));
+  /** Les comptes à proposer : les comptes actifs, et celui de l'opération modifiée même s'il est archivé. */
+  let comptes = $derived(
+    etat.compta ? etat.compta.comptes.filter((c) => !c.archive || c.id === compteId).sort((a, b) => a.ordre - b.ordre) : [],
+  );
+  let plusieursComptes = $derived(etat.compta ? comptesActifs(etat.compta).length > 1 : false);
+  let nomCompte = $derived(
+    (compteId ? comptes.find((c) => c.id === compteId) : comptes.find((c) => c.courant))?.nom ?? 'Compte courant',
+  );
+  const estChoisi = (c: { id: string; courant: boolean }) => (compteId ? c.id === compteId : c.courant);
+  function compteDuPoste(id: string | null): string | null {
+    const p = id ? etat.compta?.postes.find((x) => x.id === id) : undefined;
+    const c = p?.compteId ? etat.compta?.comptes.find((x) => x.id === p.compteId) : undefined;
+    return c && !c.courant ? c.id : null;
+  }
   let libelleChoisi = $derived(
     posteId ? (etat.compta?.postes.find((p) => p.id === posteId)?.libelle ?? '') : 'Non classé',
   );
@@ -56,6 +73,8 @@
     posteId = op ? op.posteId : saisie.posteParDefaut;
     date = op ? op.date : dateParDefaut();
     note = op?.note ?? '';
+    compteId = op ? (op.compteId ?? null) : compteDuPoste(saisie.posteParDefaut);
+    changerCompte = false;
     changerDate = false;
     nouveauHC = null;
     // Poste déjà connu (modification, ou clic sur une jauge) : directement au montant.
@@ -70,6 +89,8 @@
 
   function choisir(id: string | null) {
     posteId = id;
+    // Nouvelle dépense : le compte suit le poste choisi. Une opération modifiée garde le sien.
+    if (!edition) compteId = compteDuPoste(id);
     allerAuMontant();
   }
 
@@ -78,11 +99,12 @@
     if (!valide || montant == null) return;
     const libelle = libelleChoisi;
     if (edition) {
-      await modifierOperation({ ...edition, montant, posteId, date, note: note.trim() });
+      await modifierOperation({ ...edition, montant, posteId, date, note: note.trim(), compteId });
       toast.afficher('Opération modifiée');
     } else {
-      const op = await ajouterOperation({ montant, posteId, date, note: note.trim() });
-      toast.afficher(`${formatEuros(montant)} · ${libelle}`, { libelle: 'Annuler', faire: () => supprimerOperation(op) });
+      const op = await ajouterOperation({ montant, posteId, date, note: note.trim(), compteId });
+      const surCompte = compteId ? ` · ${nomCompte}` : '';
+      toast.afficher(`${formatEuros(montant)} · ${libelle}${surCompte}`, { libelle: 'Annuler', faire: () => supprimerOperation(op) });
     }
     saisie.ouverte = false;
   }
@@ -181,6 +203,19 @@
           </button>
         {/if}
       </div>
+      {#if plusieursComptes || compteId}
+        {#if changerCompte}
+          <div class="pastilles" role="group" aria-label="Compte">
+            {#each comptes as c (c.id)}
+              <Pastille choisie={estChoisi(c)} onclick={() => { compteId = c.courant ? null : c.id; changerCompte = false; }}>{c.nom}</Pastille>
+            {/each}
+          </div>
+        {:else}
+          <button type="button" class="lien compte" class:autre={compteId != null} onclick={() => (changerCompte = true)}>
+            Payé avec : {nomCompte} · changer
+          </button>
+        {/if}
+      {/if}
       <label class="champ">
         <span>Note (facultatif)</span>
         <input bind:value={note} maxlength="120" />
@@ -293,6 +328,14 @@
   .nouveau {
     margin-top: var(--esp-3);
     align-items: flex-end;
+  }
+  .lien.compte {
+    align-self: flex-start;
+  }
+  .lien.compte.autre {
+    padding: 0 var(--esp-3);
+    border-radius: 999px;
+    background: var(--primaire-doux);
   }
   .lien {
     border: 0;

@@ -7,3 +7,9 @@ donnees-privees/
 
 # Réglages locaux de l outil de développement
 .claude/
+
+# Relevés bancaires : jamais dans le dépôt
+*.csv
+*.ofx
+*.qif
+releves/
